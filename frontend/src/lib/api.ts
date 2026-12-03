@@ -453,6 +453,7 @@ export async function updateUserProfile(
 
 export type AiProvenanceSource =
   | "gemini"
+  | "groq"
   | "caltrack_data"
   | "caltrack_local"
   | "local_fallback"
@@ -463,7 +464,8 @@ export interface AiProvenance {
   source: AiProvenanceSource;
   label: string;
   details?: string;
-  responseAuthor?: "gemini" | "caltrack_local";
+  responseAuthor?: "gemini" | "groq" | "caltrack_local";
+  modelUsed?: string;
   factualSources?: string[];
   citations?: Array<{ title: string; url: string; provenance?: string }>;
   personalDataMode?: "not_requested" | "permitted" | "blocked";
@@ -485,7 +487,7 @@ export interface AiFoodSuggestion {
   confidence?: "low" | "medium" | "high";
   assumptions?: string[];
   suggestedQuantity?: number;
-  sourceKind?: "gemini_estimate";
+  sourceKind?: "gemini_estimate" | "groq_estimate";
   isEstimate?: boolean;
 }
 

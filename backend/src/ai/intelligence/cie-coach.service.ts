@@ -12,8 +12,10 @@ import {
   GeminiFunctionCallingService,
 } from './gemini-function-calling.service';
 import { AiProvenance } from '../provenance.types';
+import { LlmProviderId } from '../providers/llm-provider.types';
 
 export const PERSONALIZED_GEMINI_CONSENT_VERSION = '2026-11-22';
+export const PERSONALIZED_GROQ_CONSENT_VERSION = '2026-12-03-groq';
 const CONTEXT_TTL_SECONDS = 600;
 const MAX_HISTORY_MESSAGES = 8;
 
@@ -29,6 +31,7 @@ interface StoredConversationState {
 export interface CoachPrivacyRequest {
   personalizedConsent?: boolean;
   consentVersion?: string;
+  consentProvider?: LlmProviderId;
 }
 
 @Injectable()
@@ -44,11 +47,26 @@ export class CieCoachService {
     private readonly redisService: RedisService,
   ) {}
 
+  private getActiveProviderId(): LlmProviderId {
+    return typeof this.geminiFunctionCalling.getActiveProviderId === 'function'
+      ? this.geminiFunctionCalling.getActiveProviderId()
+      : 'gemini';
+  }
+
   /**
-   * The operator must explicitly attest to an eligible paid/data-processing configuration.
-   * An API key alone never enables transmission of personal records.
+   * The operator must explicitly attest to an eligible paid/data-processing configuration
+   * for the active provider. An API key alone never enables transmission of personal records.
    */
-  public isPersonalizedModeConfigured(): boolean {
+  public isPersonalizedModeConfigured(
+    provider: LlmProviderId = this.getActiveProviderId(),
+  ): boolean {
+    if (provider === 'groq') {
+      return (
+        process.env.GROQ_PERSONALIZED_DATA_ENABLED === 'true' &&
+        process.env.GROQ_PERSONALIZED_OPERATOR_CONFIRMATION ===
+          'GROQ_DATA_TERMS_CONFIRMED'
+      );
+    }
     return (
       process.env.GEMINI_PERSONALIZED_DATA_ENABLED === 'true' &&
       process.env.GEMINI_PERSONALIZED_OPERATOR_CONFIRMATION ===
@@ -112,13 +130,22 @@ export class CieCoachService {
     );
   }
 
-  private contextKey(userId: string): string {
-    return `cie:gemini-context:${userId}`;
+  private contextKey(
+    userId: string,
+    provider: LlmProviderId = 'gemini',
+  ): string {
+    return `cie:${provider}-context:${userId}`;
   }
 
-  private async getContext(userId: string): Promise<StoredConversationState> {
+  private async getContext(
+    userId: string,
+    provider: LlmProviderId,
+  ): Promise<StoredConversationState> {
+    const memKey = `${provider}:${userId}`;
     try {
-      const cached = await this.redisService.get(this.contextKey(userId));
+      const cached = await this.redisService.get(
+        this.contextKey(userId, provider),
+      );
       if (cached) {
         const parsed = JSON.parse(cached) as StoredConversationState;
         if (
@@ -130,17 +157,19 @@ export class CieCoachService {
     } catch (error: any) {
       this.logger.warn(`Redis conversation read unavailable: ${error.message}`);
     }
-    const memory = this.memoryContextCache.get(userId);
+    const memory = this.memoryContextCache.get(memKey);
     if (memory && Date.now() - memory.updatedAt <= CONTEXT_TTL_SECONDS * 1000)
       return memory;
-    this.memoryContextCache.delete(userId);
+    this.memoryContextCache.delete(memKey);
     return { messages: [], updatedAt: Date.now() };
   }
 
   private async saveContext(
     userId: string,
+    provider: LlmProviderId,
     state: StoredConversationState,
   ): Promise<void> {
+    const memKey = `${provider}:${userId}`;
     const bounded: StoredConversationState = {
       messages: state.messages.slice(-MAX_HISTORY_MESSAGES).map((entry) => ({
         ...entry,
@@ -148,10 +177,10 @@ export class CieCoachService {
       })),
       updatedAt: Date.now(),
     };
-    this.memoryContextCache.set(userId, bounded);
+    this.memoryContextCache.set(memKey, bounded);
     try {
       await this.redisService.set(
-        this.contextKey(userId),
+        this.contextKey(userId, provider),
         JSON.stringify(bounded),
         CONTEXT_TTL_SECONDS,
       );
@@ -163,27 +192,55 @@ export class CieCoachService {
   }
 
   public async clearConversation(userId: string): Promise<void> {
-    this.memoryContextCache.delete(userId);
-    try {
-      await this.redisService.del(this.contextKey(userId));
-    } catch (error: any) {
-      this.logger.warn(
-        `Redis conversation reset unavailable: ${error.message}`,
-      );
+    const providers: LlmProviderId[] = ['gemini', 'groq'];
+    for (const provider of providers) {
+      this.memoryContextCache.delete(`${provider}:${userId}`);
+      try {
+        await this.redisService.del(this.contextKey(userId, provider));
+      } catch (error: any) {
+        this.logger.warn(
+          `Redis conversation reset unavailable: ${error.message}`,
+        );
+      }
     }
   }
 
-  private assertPersonalizedAccess(privacy: CoachPrivacyRequest): void {
-    const operatorConfigured = this.isPersonalizedModeConfigured();
+  private assertPersonalizedAccess(
+    privacy: CoachPrivacyRequest,
+    provider: LlmProviderId,
+  ): void {
+    const operatorConfigured = this.isPersonalizedModeConfigured(provider);
+    if (provider === 'groq') {
+      const consentValid =
+        privacy.personalizedConsent === true &&
+        privacy.consentVersion === PERSONALIZED_GROQ_CONSENT_VERSION &&
+        (!privacy.consentProvider || privacy.consentProvider === 'groq');
+      if (!operatorConfigured || !consentValid) {
+        throw new ForbiddenException({
+          code: 'PERSONALIZED_GROQ_REQUIRED',
+          message: !operatorConfigured
+            ? 'Personalized Groq AI is disabled until the operator confirms Groq ZDR/DPA terms and applicable health-data eligibility.'
+            : 'Personalized Groq AI requires provider-specific informed opt-in before nutrition records can be sent to Groq.',
+          provider: 'groq',
+          operatorConfigured,
+          consentRequired: !consentValid,
+          consentVersion: PERSONALIZED_GROQ_CONSENT_VERSION,
+        });
+      }
+      return;
+    }
+
     const consentValid =
       privacy.personalizedConsent === true &&
-      privacy.consentVersion === PERSONALIZED_GEMINI_CONSENT_VERSION;
+      privacy.consentVersion === PERSONALIZED_GEMINI_CONSENT_VERSION &&
+      (!privacy.consentProvider || privacy.consentProvider === 'gemini');
     if (!operatorConfigured || !consentValid) {
       throw new ForbiddenException({
         code: 'PERSONALIZED_GEMINI_REQUIRED',
         message: !operatorConfigured
           ? 'Personalized AI is disabled until the operator confirms an eligible paid Gemini configuration and data-processing terms.'
           : 'Personalized AI requires your informed opt-in before nutrition records can be sent to Gemini.',
+        provider: 'gemini',
         operatorConfigured,
         consentRequired: !consentValid,
         consentVersion: PERSONALIZED_GEMINI_CONSENT_VERSION,
@@ -207,8 +264,9 @@ export class CieCoachService {
       });
     }
 
+    const activeProvider = this.getActiveProviderId();
     const resolved = resolveDiaryDate(dateStr, timeZone);
-    const context = await this.getContext(userId);
+    const context = await this.getContext(userId, activeProvider);
     const previousMode = context.messages[context.messages.length - 1]?.mode;
     const privacyMode: CoachPrivacyMode = this.hasPersonalConsumptionIntent(
       trimmed,
@@ -216,7 +274,8 @@ export class CieCoachService {
     )
       ? 'personalized'
       : 'generic';
-    if (privacyMode === 'personalized') this.assertPersonalizedAccess(privacy);
+    if (privacyMode === 'personalized')
+      this.assertPersonalizedAccess(privacy, activeProvider);
 
     if (context.messages.length === 0 && this.isReferentialFollowUp(trimmed)) {
       throw new BadRequestException({
@@ -244,7 +303,7 @@ export class CieCoachService {
       history,
     });
 
-    await this.saveContext(userId, {
+    await this.saveContext(userId, activeProvider, {
       messages: [
         ...context.messages,
         { role: 'user', text: trimmed, mode: privacyMode },
@@ -253,6 +312,9 @@ export class CieCoachService {
       updatedAt: Date.now(),
     });
 
+    const responseAuthor: 'gemini' | 'groq' =
+      generated.provider === 'groq' ? 'groq' : 'gemini';
+    const providerDisplayName = responseAuthor === 'groq' ? 'Groq' : 'Gemini';
     const hasRag = generated.factualSources.includes('rag_evidence');
     const hasCalTrackData = generated.factualSources.some((source) =>
       ['user_records', 'caltrack_database'].includes(source),
@@ -261,18 +323,19 @@ export class CieCoachService {
       ? 'rag'
       : hasCalTrackData
         ? 'hybrid'
-        : 'gemini';
+        : responseAuthor;
     return {
       reply: generated.reply,
       provenance: {
         source,
         label: hasRag
-          ? 'Gemini + CalTrack Evidence'
+          ? `${providerDisplayName} + CalTrack Evidence`
           : hasCalTrackData
-            ? 'Gemini + CalTrack Data'
-            : 'Gemini AI',
-        details: `Generated by Gemini (${generated.modelUsed}); authoritative claims validated against supplied facts`,
-        responseAuthor: 'gemini',
+            ? `${providerDisplayName} + CalTrack Data`
+            : `${providerDisplayName} AI`,
+        details: `Generated by ${providerDisplayName} (${generated.modelUsed}); authoritative claims validated against supplied facts`,
+        responseAuthor,
+        modelUsed: generated.modelUsed,
         factualSources: generated.factualSources,
         citations: generated.citations.map(({ title, url, provenance }) => ({
           title,

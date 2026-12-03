@@ -9,6 +9,9 @@ import { CieCoachService } from './intelligence/cie-coach.service';
 import { NutritionRagService } from './intelligence/rag/nutrition-rag.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { RedisModule } from '../redis/redis.module';
+import { GeminiLlmProvider } from './providers/gemini-llm.provider';
+import { GroqLlmProvider } from './providers/groq-llm.provider';
+import { LlmRouterService } from './providers/llm-router.service';
 
 @Module({
   imports: [PrismaModule, RedisModule],
@@ -18,6 +21,9 @@ import { RedisModule } from '../redis/redis.module';
     DiarySummaryService,
     NutritionToolsService,
     ToolDispatcherService,
+    GeminiLlmProvider,
+    GroqLlmProvider,
+    LlmRouterService,
     GeminiFunctionCallingService,
     CieCoachService,
     NutritionRagService,
@@ -27,6 +33,9 @@ import { RedisModule } from '../redis/redis.module';
     DiarySummaryService,
     NutritionToolsService,
     ToolDispatcherService,
+    GeminiLlmProvider,
+    GroqLlmProvider,
+    LlmRouterService,
     GeminiFunctionCallingService,
     CieCoachService,
     NutritionRagService,

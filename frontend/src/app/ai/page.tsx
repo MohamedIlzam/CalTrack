@@ -365,7 +365,8 @@ export default function AIChatPage() {
             role="alert"
           >
             <p className="text-[11px] font-extrabold uppercase tracking-[1.2px]">
-              {serviceError.code === "PERSONALIZED_GEMINI_REQUIRED"
+              {serviceError.code === "PERSONALIZED_GEMINI_REQUIRED" ||
+              serviceError.code === "PERSONALIZED_GROQ_REQUIRED"
                 ? "Personalized AI unavailable"
                 : "AI service error"}
             </p>
@@ -497,17 +498,20 @@ export default function AIChatPage() {
                   <span
                     title={msg.provenance.details}
                     className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold tracking-wide select-none ${
-                      msg.provenance.source === "gemini" ||
-                      msg.provenance.source === "hybrid" ||
-                      msg.provenance.source === "rag"
-                        ? "bg-purple-50 text-purple-700 border border-purple-200/80"
-                        : msg.provenance.source === "caltrack_data"
-                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200/80"
-                          : msg.provenance.source === "local_fallback"
-                            ? "bg-amber-50 text-amber-700 border border-amber-200/80"
-                            : "bg-gray-100 text-gray-700 border border-gray-200/80"
+                      msg.provenance.source === "groq"
+                        ? "bg-indigo-50 text-indigo-700 border border-indigo-200/80"
+                        : msg.provenance.source === "gemini" ||
+                            msg.provenance.source === "hybrid" ||
+                            msg.provenance.source === "rag"
+                          ? "bg-purple-50 text-purple-700 border border-purple-200/80"
+                          : msg.provenance.source === "caltrack_data"
+                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200/80"
+                            : msg.provenance.source === "local_fallback"
+                              ? "bg-amber-50 text-amber-700 border border-amber-200/80"
+                              : "bg-gray-100 text-gray-700 border border-gray-200/80"
                     }`}
                   >
+                    {msg.provenance.source === "groq" && "✦"}
                     {msg.provenance.source === "gemini" && "✦"}
                     {msg.provenance.source === "hybrid" && "✦"}
                     {msg.provenance.source === "caltrack_data" && "📊"}

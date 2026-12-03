@@ -1,5 +1,6 @@
 export type AiProvenanceSource =
   | 'gemini'
+  | 'groq'
   | 'caltrack_data'
   | 'caltrack_local'
   | 'local_fallback'
@@ -14,11 +15,16 @@ export interface AiCitation {
 
 export interface AiProvenance {
   source: AiProvenanceSource;
-  label: string; // e.g. "Gemini AI", "CalTrack Data", "CalTrack Local", "Local Fallback", "CalTrack Data + Gemini AI"
+  label: string; // e.g. "Gemini AI", "Groq AI", "CalTrack Data", "CalTrack Local", "Local Fallback", "Gemini + CalTrack Data", "Groq + CalTrack Data"
   details?: string;
-  responseAuthor?: 'gemini' | 'caltrack_local';
+  responseAuthor?: 'gemini' | 'groq' | 'caltrack_local';
+  modelUsed?: string;
   factualSources?: Array<
-    'gemini_estimate' | 'caltrack_database' | 'user_records' | 'rag_evidence'
+    | 'gemini_estimate'
+    | 'groq_estimate'
+    | 'caltrack_database'
+    | 'user_records'
+    | 'rag_evidence'
   >;
   citations?: AiCitation[];
   personalDataMode?: 'not_requested' | 'permitted' | 'blocked';

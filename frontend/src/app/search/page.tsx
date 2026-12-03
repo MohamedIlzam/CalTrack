@@ -29,7 +29,7 @@ interface Food {
   confidence?: 'low' | 'medium' | 'high';
   assumptions?: string[];
   suggestedQuantity?: number;
-  sourceKind?: 'gemini_estimate';
+  sourceKind?: 'gemini_estimate' | 'groq_estimate';
 }
 
 interface PlateItem extends Food {
@@ -1113,11 +1113,13 @@ function SearchContent() {
                           <span
                             title={msg.provenance.details}
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                              msg.provenance.source === "gemini"
-                                ? "bg-purple-50 text-purple-700 border border-purple-200"
-                                : msg.provenance.source === "caltrack_data"
-                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                : "bg-gray-100 text-gray-700 border border-gray-200"
+                              msg.provenance.source === "groq"
+                                ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
+                                : msg.provenance.source === "gemini"
+                                  ? "bg-purple-50 text-purple-700 border border-purple-200"
+                                  : msg.provenance.source === "caltrack_data"
+                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                    : "bg-gray-100 text-gray-700 border border-gray-200"
                             }`}
                           >
                             ✦ {msg.provenance.label}

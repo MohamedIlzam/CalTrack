@@ -67,6 +67,7 @@ export interface CoachChatMessage {
   provenance?: {
     source:
       | "gemini"
+      | "groq"
       | "caltrack_data"
       | "caltrack_local"
       | "local_fallback"
@@ -74,7 +75,8 @@ export interface CoachChatMessage {
       | "hybrid";
     label: string;
     details?: string;
-    responseAuthor?: "gemini" | "caltrack_local";
+    responseAuthor?: "gemini" | "groq" | "caltrack_local";
+    modelUsed?: string;
     factualSources?: string[];
     citations?: Array<{ title: string; url: string; provenance?: string }>;
     personalDataMode?: "not_requested" | "permitted" | "blocked";
