@@ -390,4 +390,190 @@ describe('Multi-Provider AI Architecture (Groq + Gemini)', () => {
       );
     });
   });
+
+  describe('Personal-intent recognition, ambiguity & tool dependency orchestration', () => {
+    it('recognizes natural personal variations and typos without extra LLM calls', () => {
+      const router = new LlmRouterService(
+        new GeminiLlmProvider(),
+        new GroqLlmProvider(),
+      );
+      const fnService = new GeminiFunctionCallingService({} as any, router);
+      const coach = new CieCoachService(fnService, {
+        get: jest.fn(),
+        set: jest.fn(),
+        del: jest.fn(),
+      } as any);
+
+      const personalPrompts = [
+        'Tell me about me.',
+        'Tell me about my eating habits.',
+        'How am I doing?',
+        'What did I eat today?',
+        'My nutrients.',
+        'How much protein do I need?',
+        'Am I eating enough?',
+        'What should I eat tonight?',
+        'Compare my intake this week.',
+        'Why am I not gaining weight?',
+        'How much more should I eat?',
+        'What did i have todau?',
+      ];
+      for (const prompt of personalPrompts) {
+        expect(coach.hasPersonalConsumptionIntent(prompt)).toBe(true);
+      }
+
+      const genericPrompts = [
+        'Prawn curry',
+        'Chicken and rice',
+        'How to cook potato?',
+        'What does protein do for muscle recovery?',
+        'Compare prawn kottu with chicken curry.',
+      ];
+      for (const prompt of genericPrompts) {
+        expect(coach.hasPersonalConsumptionIntent(prompt)).toBe(false);
+      }
+    });
+
+    it('returns relevant CalTrack Local clarification for ambiguous singleton requests', async () => {
+      process.env.AI_PROVIDER = 'groq';
+      const groq = new GroqLlmProvider();
+      const generateSpy = jest.spyOn(groq, 'generate');
+      const router = new LlmRouterService(new GeminiLlmProvider(), groq);
+      const fnService = new GeminiFunctionCallingService({} as any, router);
+      const coach = new CieCoachService(fnService, {
+        get: jest.fn(async () => null),
+        set: jest.fn(),
+        del: jest.fn(),
+      } as any);
+
+      const res = await coach.handleCoachMessage(
+        'user-ambig',
+        'stats',
+        '2026-12-03',
+        'Asia/Colombo',
+      );
+      expect(res.provenance.source).toBe('caltrack_local');
+      expect(res.reply).toContain('Could you clarify');
+      expect(generateSpy).not.toHaveBeenCalled();
+    });
+
+    it('augments missing co-dependent tools when Groq selects only getNutritionTargets', async () => {
+      process.env.AI_PROVIDER = 'groq';
+      process.env.GROQ_API_KEY = 'gsk_synthetic_test_key';
+      process.env.GROQ_PERSONALIZED_DATA_ENABLED = 'true';
+      process.env.GROQ_PERSONALIZED_OPERATOR_CONFIRMATION =
+        'GROQ_DATA_TERMS_CONFIRMED';
+
+      const groq = new GroqLlmProvider();
+      jest
+        .spyOn(groq, 'generate')
+        .mockResolvedValueOnce({
+          provider: 'groq',
+          modelUsed: 'openai/gpt-oss-20b',
+          text: '',
+          // Simulate Groq requesting only getNutritionTargets
+          toolCalls: [{ id: 'call_1', name: 'getNutritionTargets', args: {} }],
+          latencyMs: 150,
+        })
+        .mockResolvedValueOnce({
+          provider: 'groq',
+          modelUsed: 'openai/gpt-oss-20b',
+          text: JSON.stringify({
+            reply:
+              'You have consumed 7g of your 133g protein target, leaving 126g remaining, and 1757 kcal remaining.',
+            factRefs: [
+              'derived.remainingProteinG',
+              'derived.remainingCalories',
+            ],
+            citationIds: [],
+            usesModelEstimate: false,
+          }),
+          toolCalls: [],
+          latencyMs: 180,
+        });
+
+      const router = new LlmRouterService(new GeminiLlmProvider(), groq);
+      const dispatchedTools: string[] = [];
+      const dispatcher: any = {
+        isToolAllowed: () => true,
+        dispatchBatch: jest.fn(async (_uid: string, calls: any[]) => {
+          return calls.map((call) => {
+            dispatchedTools.push(call.name);
+            if (call.name === 'getDailyNutrition') {
+              return {
+                tool: 'getDailyNutrition',
+                callId: call.callId,
+                success: true,
+                data: {
+                  date: '2026-12-03',
+                  isLogged: true,
+                  totalCalories: 343,
+                  totalProtein: 7,
+                  totalCarbs: 52,
+                  totalFat: 11,
+                },
+              };
+            }
+            return {
+              tool: 'getNutritionTargets',
+              callId: call.callId,
+              success: true,
+              data: {
+                targetCalories: 2100,
+                targetProteinG: 133,
+                targetCarbsG: 230,
+                targetFatG: 70,
+                goal: 'LOSE',
+              },
+            };
+          });
+        }),
+      };
+
+      const fnService = new GeminiFunctionCallingService(dispatcher, router);
+      const coach = new CieCoachService(fnService, {
+        get: jest.fn(async () => null),
+        set: jest.fn(),
+        del: jest.fn(),
+      } as any);
+
+      const res = await coach.handleCoachMessage(
+        'user-synth',
+        'How much protein do I still need?',
+        '2026-12-03',
+        'Asia/Colombo',
+        {
+          personalizedConsent: true,
+          consentVersion: PERSONALIZED_GROQ_CONSENT_VERSION,
+          consentProvider: 'groq',
+        },
+      );
+
+      expect(dispatchedTools).toContain('getNutritionTargets');
+      expect(dispatchedTools).toContain('getDailyNutrition');
+      expect(res.reply).toContain('126g');
+      expect(res.reply).toContain('1757');
+      expect(res.provenance.label).toBe('Groq + CalTrack Data');
+    });
+
+    it('reports active provider and operator status via getStatus()', () => {
+      process.env.AI_PROVIDER = 'groq';
+      const router = new LlmRouterService(
+        new GeminiLlmProvider(),
+        new GroqLlmProvider(),
+      );
+      const fnService = new GeminiFunctionCallingService({} as any, router);
+      const coach = new CieCoachService(fnService, {
+        get: jest.fn(),
+        set: jest.fn(),
+        del: jest.fn(),
+      } as any);
+
+      const status = coach.getStatus();
+      expect(status.activeProvider).toBe('groq');
+      expect(status.model).toBe('openai/gpt-oss-20b');
+      expect(status.personalizedOperatorConfigured).toBe(false);
+      expect(status.consentVersion).toBe(PERSONALIZED_GROQ_CONSENT_VERSION);
+    });
+  });
 });

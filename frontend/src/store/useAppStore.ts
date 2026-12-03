@@ -91,6 +91,8 @@ export interface CoachChatMessage {
 interface CoachChatState {
   coachMessages: CoachChatMessage[];
   personalizedAiConsent: boolean;
+  personalizedGeminiConsent: boolean;
+  personalizedGroqConsent: boolean;
 }
 
 /* ─────────────── Actions ─────────────── */
@@ -109,6 +111,10 @@ interface Actions {
   ) => void;
   clearCoachMessages: () => void;
   setPersonalizedAiConsent: (enabled: boolean) => void;
+  setProviderPersonalizedConsent: (
+    provider: "gemini" | "groq",
+    enabled: boolean,
+  ) => void;
   setAuth: (token: string, user: any) => void;
   logout: () => void;
 }
@@ -142,6 +148,8 @@ export const useAppStore = create<AppStore>()(
       // AI Coach chat defaults
       coachMessages: [],
       personalizedAiConsent: false,
+      personalizedGeminiConsent: false,
+      personalizedGroqConsent: false,
 
       // Actions
       setOnboarding: (data) => set((state) => ({ ...state, ...data })),
@@ -173,7 +181,19 @@ export const useAppStore = create<AppStore>()(
 
       clearCoachMessages: () => set({ coachMessages: [] }),
       setPersonalizedAiConsent: (enabled) =>
-        set({ personalizedAiConsent: enabled }),
+        set({
+          personalizedAiConsent: enabled,
+          personalizedGeminiConsent: enabled,
+        }),
+      setProviderPersonalizedConsent: (provider, enabled) =>
+        set((state) => ({
+          personalizedGeminiConsent:
+            provider === "gemini" ? enabled : state.personalizedGeminiConsent,
+          personalizedGroqConsent:
+            provider === "groq" ? enabled : state.personalizedGroqConsent,
+          personalizedAiConsent:
+            provider === "gemini" ? enabled : state.personalizedAiConsent,
+        })),
 
       setAuth: (token, user) =>
         set((state) => {
@@ -200,6 +220,12 @@ export const useAppStore = create<AppStore>()(
             personalizedAiConsent: isDifferentUser
               ? false
               : state.personalizedAiConsent,
+            personalizedGeminiConsent: isDifferentUser
+              ? false
+              : state.personalizedGeminiConsent,
+            personalizedGroqConsent: isDifferentUser
+              ? false
+              : state.personalizedGroqConsent,
           };
         }),
 
@@ -224,6 +250,8 @@ export const useAppStore = create<AppStore>()(
           entries: [],
           coachMessages: [],
           personalizedAiConsent: false,
+          personalizedGeminiConsent: false,
+          personalizedGroqConsent: false,
         });
       },
     }),

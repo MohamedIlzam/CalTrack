@@ -103,6 +103,12 @@ export class GeminiFunctionCallingService {
     return this.llmRouter ? this.llmRouter.getActiveProviderId() : 'gemini';
   }
 
+  public getActiveModelName(): string {
+    return this.llmRouter
+      ? this.llmRouter.getAdapter().getPrimaryModel()
+      : this.modelName;
+  }
+
   public get modelName(): string {
     return process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
   }
@@ -278,25 +284,25 @@ export class GeminiFunctionCallingService {
           conversationalText,
         );
       if (name === 'getDailyNutrition')
-        return /consume|consumed|diary|logged|today|yesterday|remaining|more|lower|higher|eat|ate|had/i.test(
+        return /consume|consumed|diary|logged|today|todau|yesterday|remaining|more|lower|higher|eat|ate|eaten|had|have|nutrient|macro|calorie|protein|doing|enough|about me|habit|tonight|need|next/i.test(
           conversationalText,
         );
       if (name === 'getNutritionTargets')
-        return /target|goal|should i|remaining|more|reach|about myself|profile|recommend|what should i eat/i.test(
+        return /target|goal|should i|remaining|more|reach|about myself|about me|profile|recommend|what should i eat|what to eat|nutrient|macro|doing|enough|need|weight|gaining|losing|next|tonight/i.test(
           conversationalText,
         );
       if (name === 'getFoodHistory')
-        return /history|summary|week|month|trend|lower|higher|past|recent/i.test(
+        return /history|summary|week|month|trend|lower|higher|past|recent|habit|compare|intake|weight|gaining|losing|eating/i.test(
           conversationalText,
         );
       if (name === 'getWeightProgress')
-        return /weight|weigh/i.test(conversationalText);
+        return /weight|weigh|gain|gaining|lose|losing/i.test(conversationalText);
       if (name === 'getMealPatterns')
-        return /pattern|common|usually|often|frequent|top food/i.test(
+        return /pattern|habit|common|usually|often|frequent|top food|eating/i.test(
           conversationalText,
         );
       if (name === 'getFoodRecommendations')
-        return /recommend|suggest|what should i eat|what to eat|tonight|meal idea|food idea|reach/i.test(
+        return /recommend|suggest|what should i eat|what to eat|tonight|next|meal idea|food idea|reach/i.test(
           conversationalText,
         );
       return false;
@@ -351,7 +357,72 @@ export class GeminiFunctionCallingService {
         return { ...call, args };
       })
       .filter(Boolean) as ToolCallRequest[];
-    return normalized.slice(0, MAX_TOOL_CALLS_PER_REQUEST);
+    const augmented =
+      request.privacyMode === 'personalized'
+        ? this.augmentPersonalizedToolDependencies(normalized, request)
+        : normalized;
+    return augmented.slice(0, MAX_TOOL_CALLS_PER_REQUEST);
+  }
+
+  /**
+   * Ensures co-dependent personalized tools are fetched together so the model
+   * never has to guess missing consumption, targets, or history facts.
+   */
+  private augmentPersonalizedToolDependencies(
+    calls: ToolCallRequest[],
+    request: GeminiCoachGenerationRequest,
+  ): ToolCallRequest[] {
+    const result = [...calls];
+    const hasTool = (name: string) => result.some((c) => c.name === name);
+    const addTool = (name: string, args: Record<string, any>) => {
+      if (!hasTool(name) && result.length < MAX_TOOL_CALLS_PER_REQUEST) {
+        result.push({
+          name,
+          args,
+          callId: `dep_${name}_${result.length + 1}`,
+        });
+      }
+    };
+
+    const text =
+      `${request.history.map((e) => e.text).join(' ')} ${request.prompt}`.toLowerCase();
+
+    const asksRecommendation =
+      hasTool('getFoodRecommendations') ||
+      /\b(what should i eat|what to eat|recommend|suggest|eat next|eat tonight)\b/i.test(
+        text,
+      );
+    const asksHabits =
+      hasTool('getMealPatterns') ||
+      /\b(habit|habits|pattern|patterns|compare my intake|eating habits)\b/i.test(
+        text,
+      );
+    const asksWeight =
+      hasTool('getWeightProgress') ||
+      /\b(weight|gaining|losing)\b/i.test(text);
+    const asksTargetsVsIntake =
+      hasTool('getNutritionTargets') ||
+      /\b(remaining|more|enough|need|doing|about me|about myself|nutrients|macros|target|goal)\b/i.test(
+        text,
+      );
+
+    if (asksRecommendation) {
+      addTool('getDailyNutrition', { date: request.currentDate });
+      addTool('getNutritionTargets', {});
+      addTool('getFoodRecommendations', { limit: 4 });
+    } else if (asksWeight) {
+      addTool('getWeightProgress', { days: 30 });
+      addTool('getFoodHistory', { days: 7, endDate: request.currentDate });
+      addTool('getNutritionTargets', {});
+    } else if (asksHabits) {
+      addTool('getFoodHistory', { days: 7, endDate: request.currentDate });
+      addTool('getMealPatterns', { days: 14 });
+    } else if (asksTargetsVsIntake) {
+      addTool('getDailyNutrition', { date: request.currentDate });
+      addTool('getNutritionTargets', {});
+    }
+
+    return result;
   }
 
   private async dispatchCoachTools(
@@ -1173,7 +1244,7 @@ Reference every authoritative fact used. Use only citation IDs supplied by searc
             },
           },
           temperature: 0.2,
-          maxOutputTokens: 750,
+          maxOutputTokens: 1500,
         },
         budget,
         activeProvider,
@@ -1242,7 +1313,7 @@ Reference every authoritative fact used. Use only citation IDs supplied by searc
               },
             },
             temperature: 0.1,
-            maxOutputTokens: 750,
+            maxOutputTokens: 1500,
           },
           budget,
           activeProvider,

@@ -529,7 +529,37 @@ export interface CoachChatResponse {
   provenance?: AiProvenance;
 }
 
+export interface AiStatusResponse {
+  activeProvider: "gemini" | "groq";
+  model: string;
+  personalizedOperatorConfigured: boolean;
+  consentVersion: string;
+}
+
 export const PERSONALIZED_GEMINI_CONSENT_VERSION = "2026-11-22";
+export const PERSONALIZED_GROQ_CONSENT_VERSION = "2026-12-03-groq";
+
+export async function fetchAiStatus(): Promise<AiStatusResponse> {
+  const token = getAuthToken();
+  const baseUrl = getApiBaseUrl();
+
+  const res = await fetchWithTimeout(
+    `${baseUrl}/ai/status`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+    8000,
+  );
+
+  if (!res.ok) {
+    throw new Error("Failed to fetch AI provider status");
+  }
+
+  return res.json();
+}
 
 export class CoachChatError extends Error {
   constructor(
@@ -546,7 +576,11 @@ export class CoachChatError extends Error {
 export async function sendCoachChat(
   message: string,
   date?: string,
-  options?: { personalizedConsent?: boolean },
+  options?: {
+    personalizedConsent?: boolean;
+    provider?: "gemini" | "groq";
+    consentVersion?: string;
+  },
 ): Promise<CoachChatResponse> {
   const token = getAuthToken();
   const baseUrl = getApiBaseUrl();
@@ -554,6 +588,12 @@ export async function sendCoachChat(
     typeof Intl !== "undefined"
       ? Intl.DateTimeFormat().resolvedOptions().timeZone
       : "Asia/Colombo";
+  const provider = options?.provider || "gemini";
+  const expectedVersion =
+    options?.consentVersion ||
+    (provider === "groq"
+      ? PERSONALIZED_GROQ_CONSENT_VERSION
+      : PERSONALIZED_GEMINI_CONSENT_VERSION);
 
   const res = await fetchWithTimeout(
     `${baseUrl}/ai/chat`,
@@ -568,8 +608,9 @@ export async function sendCoachChat(
         date,
         timeZone,
         personalizedConsent: options?.personalizedConsent === true,
+        consentProvider: options?.personalizedConsent ? provider : undefined,
         consentVersion: options?.personalizedConsent
-          ? PERSONALIZED_GEMINI_CONSENT_VERSION
+          ? expectedVersion
           : undefined,
       }),
     },

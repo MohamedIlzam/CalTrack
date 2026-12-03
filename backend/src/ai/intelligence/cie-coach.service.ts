@@ -87,47 +87,238 @@ export class CieCoachService {
     return !sensitivePatterns.some((pattern) => pattern.test(prompt));
   }
 
-  /** A deliberately small classifier for selecting the privacy gate, not for composing answers. */
+  private static readonly CORE_VOCABULARY = [
+    'today',
+    'yesterday',
+    'tonight',
+    'week',
+    'month',
+    'nutrients',
+    'nutrition',
+    'calories',
+    'protein',
+    'carbs',
+    'habits',
+    'eating',
+    'intake',
+    'meals',
+    'weight',
+    'height',
+    'target',
+    'targets',
+    'goal',
+    'goals',
+    'profile',
+    'diary',
+    'history',
+    'summary',
+    'consumed',
+    'logged',
+    'remaining',
+    'enough',
+    'compare',
+    'gaining',
+    'losing',
+    'myself',
+    'should',
+  ];
+
+  private editDistance(a: string, b: string): number {
+    if (a === b) return 0;
+    if (Math.abs(a.length - b.length) > 2) return 99;
+    const dp: number[] = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      let prev = dp[0];
+      dp[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const temp = dp[j];
+        dp[j] =
+          a[i - 1] === b[j - 1]
+            ? prev
+            : 1 + Math.min(prev, dp[j], dp[j - 1]);
+        prev = temp;
+      }
+    }
+    return dp[b.length];
+  }
+
+  private normalizeTokensWithTypoTolerance(message: string): string[] {
+    const rawTokens = message
+      .toLowerCase()
+      .replace(/[^a-z0-9'\s-]/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean);
+
+    return rawTokens.map((token) => {
+      if (token.length < 4) return token;
+      if (CieCoachService.CORE_VOCABULARY.includes(token)) return token;
+      const maxDist = token.length >= 7 ? 2 : 1;
+      for (const word of CieCoachService.CORE_VOCABULARY) {
+        if (Math.abs(word.length - token.length) <= maxDist) {
+          if (this.editDistance(token, word) <= maxDist) {
+            return word;
+          }
+        }
+      }
+      return token;
+    });
+  }
+
+  /**
+   * Lightweight, typo-tolerant, context-aware intent classifier for selecting
+   * the privacy gate without extra LLM calls or brittle exact-match regexes.
+   */
   public hasPersonalConsumptionIntent(
     message: string,
     previousMode?: CoachPrivacyMode,
   ): boolean {
-    const clean = message.toLowerCase();
+    const tokens = this.normalizeTokensWithTypoTolerance(message);
+    const normalized = tokens.join(' ');
+    const tokenSet = new Set(tokens);
+
+    const selfRefTokens = new Set([
+      'i',
+      'me',
+      'my',
+      'mine',
+      'myself',
+      "i'm",
+      'im',
+      "i've",
+      'ive',
+    ]);
+    const hasSelfRef = tokens.some((t) => selfRefTokens.has(t));
+
+    // Explicit personal phrases (natural variations)
     if (
-      /\b(tell me about myself|my profile|my target|my goal|my weight|my height|my bmi|my diary|my history|my summary|i weigh)\b/.test(
-        clean,
+      /\b(tell me about me|tell me about myself|about me|who am i|how am i doing|am i doing|am i eating enough)\b/.test(
+        normalized,
       )
-    )
+    ) {
       return true;
-    if (/\b(weekly|monthly|7-day|30-day) nutrition summary\b/.test(clean))
+    }
+
+    const personalDomainTokens = new Set([
+      'profile',
+      'diary',
+      'history',
+      'summary',
+      'habits',
+      'patterns',
+      'pattern',
+      'intake',
+      'consumed',
+      'logged',
+      'remaining',
+      'weight',
+      'height',
+      'bmi',
+      'target',
+      'targets',
+      'goal',
+      'goals',
+      'nutrients',
+      'macros',
+      'calories',
+      'protein',
+      'carbs',
+      'fat',
+      'gaining',
+      'losing',
+      'today',
+      'yesterday',
+      'tonight',
+      'week',
+      'month',
+      'enough',
+      'need',
+      'more',
+      'eat',
+      'ate',
+      'eaten',
+      'had',
+      'have',
+      'eating',
+      'meal',
+      'meals',
+      'food',
+    ]);
+
+    const hasPersonalDomainSignal = tokens.some((t) =>
+      personalDomainTokens.has(t),
+    );
+
+    // Self-reference + any nutrition/diary/goal/habit/time domain token
+    if (hasSelfRef && hasPersonalDomainSignal) {
       return true;
+    }
+
+    // Explicit summary/history phrases even if pronoun omitted
     if (
-      /\b(today|yesterday|last week|this week|last month|monthly summary)\b/.test(
-        clean,
-      ) &&
-      /\b(i|my|consumed|logged|ate|had|lower|higher)\b/.test(clean)
-    )
+      (tokenSet.has('weekly') ||
+        tokenSet.has('monthly') ||
+        tokenSet.has('7-day') ||
+        tokenSet.has('30-day')) &&
+      (tokenSet.has('summary') || tokenSet.has('history'))
+    ) {
       return true;
-    if (
-      /\b(i|my|me)\b/.test(clean) &&
-      /\b(consumed|logged|ate|eaten|had|remaining|more|target|goal|should i take|reach my|protein have|calories have)\b/.test(
-        clean,
-      )
-    )
-      return true;
-    if (
-      /\b(how much more|why was yesterday lower|what did i eat|what have i eaten)\b/.test(
-        clean,
-      )
-    )
-      return true;
-    return previousMode === 'personalized' && this.isReferentialFollowUp(clean);
+    }
+
+    return previousMode === 'personalized' && this.isReferentialFollowUp(normalized);
   }
 
   private isReferentialFollowUp(message: string): boolean {
-    return /\b(it|that|this|the previous|how much more|what about|why was .* lower|why was .* higher)\b/i.test(
+    return /\b(it|that|this|the previous|how much more|what else|anything else|remaining|do i need|what about|why was|more)\b/i.test(
       message,
     );
+  }
+
+  public isAmbiguousRequest(
+    message: string,
+    hasHistory: boolean,
+  ): boolean {
+    if (hasHistory) return false;
+    const tokens = this.normalizeTokensWithTypoTolerance(message);
+    if (tokens.length === 0) return true;
+    // Allow greetings and single-word food queries, only flag truly underspecified queries
+    const ambiguousSingletons = new Set([
+      'stats',
+      'status',
+      'info',
+      'details',
+      'more',
+      'what',
+      'why',
+      'how',
+      'check',
+      'compare',
+    ]);
+    return tokens.length === 1 && ambiguousSingletons.has(tokens[0]);
+  }
+
+  public getStatus(): {
+    activeProvider: LlmProviderId;
+    model: string;
+    personalizedOperatorConfigured: boolean;
+    consentVersion: string;
+  } {
+    const activeProvider = this.getActiveProviderId();
+    const model =
+      typeof this.geminiFunctionCalling.getActiveModelName === 'function'
+        ? this.geminiFunctionCalling.getActiveModelName()
+        : activeProvider === 'groq'
+          ? process.env.GROQ_MODEL || 'openai/gpt-oss-20b'
+          : process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+    return {
+      activeProvider,
+      model,
+      personalizedOperatorConfigured:
+        this.isPersonalizedModeConfigured(activeProvider),
+      consentVersion:
+        activeProvider === 'groq'
+          ? PERSONALIZED_GROQ_CONSENT_VERSION
+          : PERSONALIZED_GEMINI_CONSENT_VERSION,
+    };
   }
 
   private contextKey(
@@ -276,6 +467,21 @@ export class CieCoachService {
       : 'generic';
     if (privacyMode === 'personalized')
       this.assertPersonalizedAccess(privacy, activeProvider);
+
+    if (this.isAmbiguousRequest(trimmed, context.messages.length > 0)) {
+      return {
+        reply:
+          'Could you clarify what you would like to check? You can ask about a specific food (for example, "prawn curry calories"), a nutrition topic, or — with personalized access enabled — your daily intake, targets, or eating habits.',
+        provenance: {
+          source: 'caltrack_local',
+          label: 'CalTrack Local',
+          details: 'Clarification for underspecified request',
+          responseAuthor: 'caltrack_local',
+          personalDataMode: 'not_requested',
+          claimsValidated: true,
+        },
+      };
+    }
 
     if (context.messages.length === 0 && this.isReferentialFollowUp(trimmed)) {
       throw new BadRequestException({

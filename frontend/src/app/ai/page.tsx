@@ -7,6 +7,7 @@ import { AppHeader } from "@/components/ui/AppHeader";
 import {
   sendCoachChat,
   fetchUserProfile,
+  fetchAiStatus,
   resetCoachChat,
   CoachChatError,
 } from "@/lib/api";
@@ -134,6 +135,16 @@ export default function AIChatPage() {
     queryFn: fetchUserProfile,
   });
 
+  const { data: aiStatus } = useQuery({
+    queryKey: ["aiStatus"],
+    queryFn: fetchAiStatus,
+    staleTime: 30000,
+  });
+
+  const activeProvider = aiStatus?.activeProvider ?? "gemini";
+  const providerDisplayName = activeProvider === "groq" ? "Groq" : "Gemini";
+  const operatorConfigured = aiStatus?.personalizedOperatorConfigured ?? false;
+
   // Keep Zustand store synchronized with authoritative database target calories
   useEffect(() => {
     if (profile?.targetCalories) {
@@ -149,19 +160,26 @@ export default function AIChatPage() {
   const storeMessages = useAppStore((s) => s.coachMessages);
   const setStoreMessages = useAppStore((s) => s.setCoachMessages);
   const clearCoachMessages = useAppStore((s) => s.clearCoachMessages);
-  const personalizedAiConsent = useAppStore((s) => s.personalizedAiConsent);
-  const setPersonalizedAiConsent = useAppStore(
-    (s) => s.setPersonalizedAiConsent,
+  const personalizedGeminiConsent = useAppStore(
+    (s) => s.personalizedGeminiConsent,
   );
+  const personalizedGroqConsent = useAppStore((s) => s.personalizedGroqConsent);
+  const setProviderPersonalizedConsent = useAppStore(
+    (s) => s.setProviderPersonalizedConsent,
+  );
+  const activeConsent =
+    activeProvider === "groq"
+      ? personalizedGroqConsent
+      : personalizedGeminiConsent;
 
   const initialWelcome = React.useMemo<Message>(
     () => ({
       id: "welcome",
       role: "coach",
-      content: `Hello ${userName ? userName : "there"}! 👋 Ask Gemini about foods, recipes, nutrition research, or meal ideas. Personalized diary and target questions require the privacy opt-in shown below.`,
+      content: `Hello ${userName ? userName : "there"}! 👋 Ask ${providerDisplayName} about foods, recipes, nutrition research, or meal ideas. Personalized diary and target questions require the privacy opt-in shown below.`,
       timestamp: "Live",
     }),
-    [userName],
+    [userName, providerDisplayName],
   );
 
   // Preserve chat history across bottom navigation tab switches (Search, Progress, Home)
@@ -238,7 +256,9 @@ export default function AIChatPage() {
 
     try {
       const res = await sendCoachChat(text, undefined, {
-        personalizedConsent: personalizedAiConsent,
+        personalizedConsent: activeConsent,
+        provider: activeProvider,
+        consentVersion: aiStatus?.consentVersion,
       });
       const coachMsg: Message = {
         id: (Date.now() + 1).toString(),
@@ -342,22 +362,63 @@ export default function AIChatPage() {
           </button>
         </div>
 
-        <label className="flex items-start gap-3 rounded-2xl border border-purple-200 bg-purple-50/70 p-4 text-[12px] leading-relaxed text-purple-950">
-          <input
-            type="checkbox"
-            checked={personalizedAiConsent}
-            onChange={(event) => setPersonalizedAiConsent(event.target.checked)}
-            className="mt-0.5 h-4 w-4 accent-purple-700"
-          />
-          <span>
-            <strong>Personalized Gemini opt-in.</strong> If the operator has
-            separately confirmed an eligible paid Gemini configuration, allow
-            CalTrack to send only the minimum relevant nutrition totals,
-            targets, food logs, weight trends, or profile metrics needed for my
-            question. Names, email, account IDs, and credentials are excluded.
-            You can turn this off at any time.
-          </span>
-        </label>
+        <div className="rounded-2xl border border-purple-200 bg-purple-50/70 p-4 text-[12px] leading-relaxed text-purple-950 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-purple-800">
+              Active Provider: {providerDisplayName}
+              {aiStatus?.model ? ` (${aiStatus.model})` : ""}
+            </span>
+            <span
+              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                operatorConfigured
+                  ? "bg-emerald-100 text-emerald-800"
+                  : "bg-amber-100 text-amber-800"
+              }`}
+            >
+              {operatorConfigured
+                ? "Operator Enabled"
+                : "Operator Disabled"}
+            </span>
+          </div>
+
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={activeConsent}
+              onChange={(event) =>
+                setProviderPersonalizedConsent(
+                  activeProvider,
+                  event.target.checked,
+                )
+              }
+              className="mt-0.5 h-4 w-4 accent-purple-700"
+            />
+            <span>
+              <strong>
+                {activeProvider === "groq"
+                  ? "Personalized Groq opt-in."
+                  : "Personalized Gemini opt-in."}
+              </strong>{" "}
+              If the operator has separately confirmed eligible data-processing
+              terms for {providerDisplayName}, allow CalTrack to send only the
+              minimum relevant nutrition totals, targets, food logs, weight
+              trends, or profile metrics needed for my question. Names, email,
+              account IDs, and credentials are excluded. Consent is
+              provider-specific and you can revoke it at any time.
+            </span>
+          </label>
+
+          {aiStatus && !operatorConfigured && (
+            <p className="text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+              Personal-data transmission to {providerDisplayName} is currently
+              disabled by the operator
+              {activeProvider === "groq"
+                ? " pending ZDR/DPA/health-data terms confirmation."
+                : " pending paid data-processing terms confirmation."}{" "}
+              Personal questions will be blocked rather than sent.
+            </p>
+          )}
+        </div>
 
         {serviceError && (
           <div
