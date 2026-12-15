@@ -11,6 +11,7 @@ import {
   PERSONALIZED_GROQ_CONSENT_VERSION,
 } from '../intelligence/cie-coach.service';
 import { AiService } from '../ai.service';
+import { NutritionToolsService } from '../intelligence/nutrition-tools.service';
 
 describe('Multi-Provider AI Architecture (Groq + Gemini)', () => {
   const originalEnv = { ...process.env };
@@ -465,16 +466,8 @@ describe('Multi-Provider AI Architecture (Groq + Gemini)', () => {
         'GROQ_DATA_TERMS_CONFIRMED';
 
       const groq = new GroqLlmProvider();
-      jest
+      const generateSpy = jest
         .spyOn(groq, 'generate')
-        .mockResolvedValueOnce({
-          provider: 'groq',
-          modelUsed: 'openai/gpt-oss-20b',
-          text: '',
-          // Simulate Groq requesting only getNutritionTargets
-          toolCalls: [{ id: 'call_1', name: 'getNutritionTargets', args: {} }],
-          latencyMs: 150,
-        })
         .mockResolvedValueOnce({
           provider: 'groq',
           modelUsed: 'openai/gpt-oss-20b',
@@ -551,13 +544,15 @@ describe('Multi-Provider AI Architecture (Groq + Gemini)', () => {
 
       expect(dispatchedTools).toContain('getNutritionTargets');
       expect(dispatchedTools).toContain('getDailyNutrition');
+      expect(generateSpy).toHaveBeenCalledTimes(1);
       expect(res.reply).toContain('126g');
       expect(res.reply).toContain('1757');
       expect(res.provenance.label).toBe('Groq + CalTrack Data');
     });
 
-    it('reports active provider and operator status via getStatus()', () => {
+    it('reports active provider and operator status via getStatus() and supports GROQ_COACH_MODEL override', () => {
       process.env.AI_PROVIDER = 'groq';
+      process.env.GROQ_COACH_MODEL = 'openai/gpt-oss-120b';
       const router = new LlmRouterService(
         new GeminiLlmProvider(),
         new GroqLlmProvider(),
@@ -571,9 +566,147 @@ describe('Multi-Provider AI Architecture (Groq + Gemini)', () => {
 
       const status = coach.getStatus();
       expect(status.activeProvider).toBe('groq');
-      expect(status.model).toBe('openai/gpt-oss-20b');
+      expect(status.model).toBe('openai/gpt-oss-120b');
       expect(status.personalizedOperatorConfigured).toBe(false);
       expect(status.consentVersion).toBe(PERSONALIZED_GROQ_CONSENT_VERSION);
+      expect(router.getAdapter('groq').getPrimaryModel()).toBe(
+        'openai/gpt-oss-20b',
+      );
+    });
+
+    it('delegates NutritionToolsService.lookupFoods to FoodService semantic search and falls back cleanly', async () => {
+      const prismaMock: any = {
+        food: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'f-sub',
+              name: 'Substring Rice',
+              category: 'Rice & Bread',
+              isVerified: true,
+              caloriesKcal: 130,
+              proteinG: 2.7,
+              carbohydratesG: 28,
+              fatG: 0.3,
+              unitConversions: [{ unitName: 'cup', gramEquivalent: 150, isStandard: true }],
+            },
+          ]),
+        },
+      };
+      const foodServiceMock: any = {
+        searchFoods: jest.fn().mockResolvedValue([
+          {
+            id: 'f-sem',
+            name: 'Chicken Curry & Red Rice',
+            category: 'Rice & Bread',
+            isVerified: true,
+            caloriesKcal: 147,
+            proteinG: 8.2,
+            carbohydratesG: 17.1,
+            fatG: 4.7,
+            unitConversions: [{ unitName: 'plate', gramEquivalent: 380 }],
+          },
+        ]),
+      };
+
+      const toolsWithSemantic = new NutritionToolsService(
+        prismaMock,
+        {} as any,
+        foodServiceMock,
+      );
+      const semRes = await toolsWithSemantic.lookupFoods('user-1', {
+        query: 'chicken and rice',
+        limit: 3,
+      });
+      expect(foodServiceMock.searchFoods).toHaveBeenCalledWith(
+        'chicken and rice',
+        3,
+      );
+      expect(semRes.foods[0].name).toBe('Chicken Curry & Red Rice');
+
+      const toolsFallback = new NutritionToolsService(prismaMock, {} as any);
+      const subRes = await toolsFallback.lookupFoods('user-1', {
+        query: 'Substring Rice',
+      });
+      expect(subRes.foods[0].name).toBe('Substring Rice');
+    });
+
+    it('preserves model-chosen generic tools without keyword dropping and validates embedded/summed numbers', () => {
+      const fnService = new GeminiFunctionCallingService({
+        isToolAllowed: (name: string) =>
+          ['lookupFoods', 'searchNutritionKnowledge', 'getDailyNutrition'].includes(
+            name,
+          ),
+      } as any);
+
+      // Should NOT drop searchNutritionKnowledge even if prompt wording lacks fixed keywords
+      const normalized = (fnService as any).normalizeToolCalls(
+        [
+          { name: 'searchNutritionKnowledge', args: { query: 'creatine' } },
+          { name: 'getDailyNutrition', args: { date: '2026-12-03' } },
+        ],
+        {
+          authenticatedUserId: 'u1',
+          prompt: 'Tell me about creatine timing',
+          currentDate: '2026-12-03',
+          timeZone: 'Asia/Colombo',
+          privacyMode: 'generic',
+          history: [],
+        },
+      );
+      expect(normalized.map((c: any) => c.name)).toEqual([
+        'searchNutritionKnowledge',
+      ]);
+
+      // validateGroundedEnvelope accepts embedded serving numbers (400g, 200g), sums (600kcal), and integer rounding
+      const factTable = (fnService as any).buildFactTable([
+        {
+          tool: 'lookupFoods',
+          data: {
+            query: 'compare',
+            foods: [
+              {
+                name: 'Prawn Kottu',
+                servingDescription: '1 plate (400g)',
+                calories: 680,
+                protein: 32,
+              },
+              {
+                name: 'Chicken Curry',
+                servingDescription: '1 bowl (200g)',
+                calories: 320,
+                protein: 26.4,
+              },
+            ],
+          },
+        },
+      ]);
+
+      const validErrors = (fnService as any).validateGroundedEnvelope(
+        {
+          reply:
+            'Prawn Kottu (400g) has 680 kcal and Chicken Curry (200g) has 320 kcal (26g protein), totaling 1000 kcal.',
+          factRefs: ['tool_1.lookupFoods.foods.0.calories'],
+          citationIds: [],
+          usesModelEstimate: false,
+        },
+        factTable,
+        [],
+        true,
+      );
+      expect(validErrors).toEqual([]);
+
+      const badErrors = (fnService as any).validateGroundedEnvelope(
+        {
+          reply: 'It contains 999 kcal.',
+          factRefs: ['tool_1.lookupFoods.foods.0.calories'],
+          citationIds: [],
+          usesModelEstimate: false,
+        },
+        factTable,
+        [],
+        true,
+      );
+      expect(badErrors).toContain('Unsupported numerical claim: 999');
     });
   });
 });

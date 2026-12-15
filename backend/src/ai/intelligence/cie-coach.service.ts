@@ -16,8 +16,8 @@ import { LlmProviderId } from '../providers/llm-provider.types';
 
 export const PERSONALIZED_GEMINI_CONSENT_VERSION = '2026-11-22';
 export const PERSONALIZED_GROQ_CONSENT_VERSION = '2026-12-03-groq';
-const CONTEXT_TTL_SECONDS = 600;
-const MAX_HISTORY_MESSAGES = 8;
+const CONTEXT_TTL_SECONDS = 1800;
+const MAX_HISTORY_MESSAGES = 12;
 
 interface StoredConversationMessage extends CoachHistoryEntry {
   mode: CoachPrivacyMode;
@@ -484,11 +484,18 @@ export class CieCoachService {
     }
 
     if (context.messages.length === 0 && this.isReferentialFollowUp(trimmed)) {
-      throw new BadRequestException({
-        code: 'CONVERSATION_CONTEXT_EXPIRED',
-        message:
-          'That follow-up no longer has an active reference. Please name the food, date, or nutrient again.',
-      });
+      return {
+        reply:
+          'That follow-up no longer has an active reference in our recent conversation. Could you name the food, date, or nutrient you are asking about?',
+        provenance: {
+          source: 'caltrack_local',
+          label: 'CalTrack Local',
+          details: 'Clarification for expired or unreferenced follow-up',
+          responseAuthor: 'caltrack_local',
+          personalDataMode: 'not_requested',
+          claimsValidated: true,
+        },
+      };
     }
 
     // Generic mode never receives personalized turns. Personalized mode may use prior generic turns.
@@ -497,7 +504,7 @@ export class CieCoachService {
         (entry) => privacyMode === 'personalized' || entry.mode === 'generic',
       )
       .filter((entry) => this.isPrivacySafePrompt(entry.text))
-      .slice(-6)
+      .slice(-8)
       .map(({ role, text }) => ({ role, text }));
 
     const generated = await this.geminiFunctionCalling.generateCoachResponse({

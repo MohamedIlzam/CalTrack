@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Optional,
   BadRequestException,
   NotFoundException,
   UnauthorizedException,
@@ -7,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DiarySummaryService } from '../diary-summary.service';
+import { FoodService } from '../../food/food.service';
 import { getLocalDateString, parseLocalDate } from '../../common/date.util';
 import {
   GetDailyNutritionArgs,
@@ -31,6 +33,7 @@ export class NutritionToolsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly diarySummaryService: DiarySummaryService,
+    @Optional() private readonly foodService?: FoodService,
   ) {}
 
   /**
@@ -371,7 +374,7 @@ export class NutritionToolsService {
     };
   }
 
-  /** Public food-catalog data. Authentication is still required by the dispatcher for a uniform boundary. */
+  /** Public food-catalog data. Uses hybrid semantic search via FoodService when available, with substring fallback. */
   async lookupFoods(userId: string, args: { query: string; limit?: number }): Promise<FoodCatalogLookupResult> {
     this.validateUserId(userId);
     const query = typeof args?.query === 'string' ? args.query.trim() : '';
@@ -379,6 +382,21 @@ export class NutritionToolsService {
       throw new BadRequestException('query must be between 1 and 120 characters');
     }
     const limit = Math.min(Math.max(Number(args?.limit) || 5, 1), 8);
+
+    if (this.foodService) {
+      try {
+        const semanticFoods = await this.foodService.searchFoods(query, limit);
+        if (Array.isArray(semanticFoods) && semanticFoods.length > 0) {
+          return {
+            query,
+            foods: semanticFoods.slice(0, limit).map((food) => this.toCatalogFood(food)),
+          };
+        }
+      } catch (err: any) {
+        this.logger.warn(`Semantic lookupFoods fallback to substring query: ${err?.message || err}`);
+      }
+    }
+
     const foods = await this.prisma.food.findMany({
       where: {
         OR: [

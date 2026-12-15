@@ -162,17 +162,17 @@ describe('CieCoachService Gemini-only privacy orchestration', () => {
     ]);
   });
 
-  it('U. rejects a stale referential follow-up after context expiry', async () => {
+  it('U. returns a graceful clarification for a stale referential follow-up after context expiry', async () => {
     cache.set(
       'cie:gemini-context:user-a',
       JSON.stringify({
         messages: [{ role: 'user', text: 'Prawn curry', mode: 'generic' }],
-        updatedAt: Date.now() - 700_000,
+        updatedAt: Date.now() - 1_900_000,
       }),
     );
-    await expect(
-      service.handleCoachMessage('user-a', 'How many calories is it?'),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    const res = await service.handleCoachMessage('user-a', 'How many calories is it?');
+    expect(res.provenance.source).toBe('caltrack_local');
+    expect(res.reply).toContain('Could you name the food, date, or nutrient');
     expect(gemini.generateCoachResponse).not.toHaveBeenCalled();
   });
 
@@ -181,8 +181,8 @@ describe('CieCoachService Gemini-only privacy orchestration', () => {
     await service.clearConversation('user-a');
     expect(redis.del).toHaveBeenCalledWith('cie:gemini-context:user-a');
     gemini.generateCoachResponse.mockClear();
-    await expect(
-      service.handleCoachMessage('user-a', 'How many calories is it?'),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    const res = await service.handleCoachMessage('user-a', 'How many calories is it?');
+    expect(res.provenance.source).toBe('caltrack_local');
+    expect(gemini.generateCoachResponse).not.toHaveBeenCalled();
   });
 });
