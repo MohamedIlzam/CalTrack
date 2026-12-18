@@ -34,10 +34,16 @@ export class FoodService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    this.logger.log('Loading AI embedding model for semantic search...');
-    // Dynamic import to avoid CommonJS/Jest top-level ESM module parsing conflicts
-    this.generateEmbedding = await getSharedMiniLmPipeline();
-    this.logger.log('AI embedding model loaded successfully!');
+    this.logger.log(
+      'FoodService initialized (MiniLM semantic search will load lazily on first query).',
+    );
+  }
+
+  private async ensureEmbeddingPipeline(): Promise<any> {
+    if (!this.generateEmbedding) {
+      this.generateEmbedding = await getSharedMiniLmPipeline();
+    }
+    return this.generateEmbedding;
   }
 
   async searchFoods(query: string, limit: number = 20) {
@@ -62,7 +68,8 @@ export class FoodService implements OnModuleInit {
     // 2. Generate vector embedding for the search query
     let embeddingString: string;
     try {
-      const output = await this.generateEmbedding(cleanQuery, { pooling: 'mean', normalize: true });
+      const embedder = await this.ensureEmbeddingPipeline();
+      const output = await embedder(cleanQuery, { pooling: 'mean', normalize: true });
       const embeddingArray = Array.from(output.data);
       embeddingString = JSON.stringify(embeddingArray);
     } catch (err: any) {
