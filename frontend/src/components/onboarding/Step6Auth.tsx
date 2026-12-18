@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Button } from "../ui/Button";
 import { useOnboardingDraft } from "./OnboardingFlow";
 import { useAppStore } from "@/store/useAppStore";
@@ -18,11 +18,16 @@ export function Step6Auth({ onBack, initialMode = "register" }: Props) {
   const setAuth = useAppStore((s) => s.setAuth);
 
   const [mode, setMode] = useState<"register" | "login">(initialMode);
-  const [name, setName] = useState("");
+  const [name, setName] = useState(draft.name ?? "");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const baseUrl = getApiBaseUrl();
+    fetch(`${baseUrl}/health`, { method: "GET" }).catch(() => {});
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -31,12 +36,12 @@ export function Step6Auth({ onBack, initialMode = "register" }: Props) {
 
     try {
       const endpoint = mode === "register" ? "register" : "login";
-      const body = mode === "register" 
+      const body = mode === "register"
         ? {
+            ...draft,
             email,
             password,
-            name,
-            ...draft,
+            name: name.trim(),
           }
         : {
             email,
@@ -50,9 +55,15 @@ export function Step6Auth({ onBack, initialMode = "register" }: Props) {
           "Content-Type": "application/json",
         },
         body: JSON.stringify(body),
-      }, 15000);
+        retryOnColdStart: mode === "login",
+      }, 45000);
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({
+        message:
+          response.status >= 500
+            ? "Backend is waking up from sleep. Please wait a few seconds and try again."
+            : response.statusText,
+      }));
 
       if (!response.ok) {
         throw new Error(data.message || `Failed to ${mode}`);
@@ -65,7 +76,12 @@ export function Step6Auth({ onBack, initialMode = "register" }: Props) {
       }
       router.push("/home");
     } catch (err: any) {
-      setError(err.message || "Something went wrong. Please try again.");
+      const msg = err?.message || "";
+      setError(
+        msg.includes("Failed to fetch")
+          ? "Unable to reach the server. It may be waking up from sleep — please wait a few seconds and try again."
+          : msg || "Something went wrong. Please try again.",
+      );
     } finally {
       setLoading(false);
     }
@@ -116,6 +132,8 @@ export function Step6Auth({ onBack, initialMode = "register" }: Props) {
               <input
                 type="text"
                 required
+                maxLength={100}
+                autoComplete="name"
                 placeholder="Enter your name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -131,6 +149,7 @@ export function Step6Auth({ onBack, initialMode = "register" }: Props) {
             <input
               type="email"
               required
+              autoComplete="email"
               placeholder="name@example.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -145,6 +164,7 @@ export function Step6Auth({ onBack, initialMode = "register" }: Props) {
             <input
               type="password"
               required
+              autoComplete={mode === "register" ? "new-password" : "current-password"}
               placeholder="••••••••"
               value={password}
               onChange={(e) => setPassword(e.target.value)}

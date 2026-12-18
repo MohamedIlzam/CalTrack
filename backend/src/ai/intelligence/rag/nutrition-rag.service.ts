@@ -34,13 +34,9 @@ export class NutritionRagService implements OnModuleInit {
   constructor(private readonly prisma: PrismaService) {}
 
   async onModuleInit() {
-    this.logger.log('Initializing local MiniLM embedding pipeline for Nutrition RAG...');
-    try {
-      this.generateEmbedding = await getSharedMiniLmPipeline();
-      this.logger.log('Nutrition RAG local embedding pipeline ready (all-MiniLM-L6-v2, 384 dims)');
-    } catch (err: any) {
-      this.logger.warn(`Failed to preload local embedding pipeline on init: ${err.message}`);
-    }
+    this.logger.log(
+      'NutritionRagService initialized (MiniLM pipeline will load lazily on first RAG query).',
+    );
   }
 
   /**
